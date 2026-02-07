@@ -1,6 +1,6 @@
-import { int, mysqlEnum, mysqlTable, text, timestamp, varchar, json, boolean } from "drizzle-orm/mysql-core";
+import { int, mysqlEnum, mysqlTable, text, timestamp, varchar, json, boolean, float } from "drizzle-orm/mysql-core";
 
-// User table with debate-specific profile fields
+// User table for authentication
 export const users = mysqlTable("users", {
   id: int("id").autoincrement().primaryKey(),
   openId: varchar("openId", { length: 64 }).notNull().unique(),
@@ -11,178 +11,230 @@ export const users = mysqlTable("users", {
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
   lastSignedIn: timestamp("lastSignedIn").defaultNow().notNull(),
-  // Debate-specific profile fields
-  bio: text("bio"),
-  experienceLevel: mysqlEnum("experienceLevel", ["novice", "intermediate", "advanced", "expert"]).default("novice"),
-  topicalInterests: json("topicalInterests").$type<string[]>(),
-  background: text("background"),
-  debatesCompleted: int("debatesCompleted").default(0),
-  profileCompleted: boolean("profileCompleted").default(false),
 });
 
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
 
-// Debate rooms
-export const debateRooms = mysqlTable("debate_rooms", {
+// Debates table - Asian Parliamentary format
+export const debates = mysqlTable("debates", {
   id: int("id").autoincrement().primaryKey(),
-  roomCode: varchar("roomCode", { length: 8 }).notNull().unique(),
-  creatorId: int("creatorId").notNull(),
-  motionId: int("motionId"),
-  status: mysqlEnum("status", ["waiting", "in_progress", "completed", "cancelled"]).default("waiting").notNull(),
-  format: mysqlEnum("format", ["asian_parliamentary"]).default("asian_parliamentary").notNull(),
-  currentSpeakerIndex: int("currentSpeakerIndex").default(0),
-  currentPhase: mysqlEnum("currentPhase", ["setup", "debate", "feedback", "completed"]).default("setup").notNull(),
-  startedAt: timestamp("startedAt"),
-  endedAt: timestamp("endedAt"),
+  title: varchar("title", { length: 255 }).notNull(),
+  motion: text("motion").notNull(),
+  topic: varchar("topic", { length: 100 }),
+  difficulty: mysqlEnum("difficulty", ["beginner", "intermediate", "advanced"]).default("intermediate"),
+  format: mysqlEnum("format", ["asian_parliamentary", "british_parliamentary", "world_schools"]).default("asian_parliamentary"),
+  status: mysqlEnum("status", ["setup", "in_progress", "completed", "analyzing"]).default("setup"),
+  createdBy: int("createdBy").notNull(),
+  governmentTeam: json("governmentTeam").$type<string[]>(),
+  oppositionTeam: json("oppositionTeam").$type<string[]>(),
+  winner: mysqlEnum("winner", ["government", "opposition"]),
+  winMargin: float("winMargin"),
+  // Room visibility and access control
+  visibility: mysqlEnum("visibility", ["public", "private"]).default("private"),
+  accessCode: varchar("accessCode", { length: 10 }).notNull(),
+  accessCodeHash: varchar("accessCodeHash", { length: 128 }).notNull(),
+  accessCodeCreatedAt: timestamp("accessCodeCreatedAt").defaultNow(),
+  expiresAt: timestamp("expiresAt"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+  completedAt: timestamp("completedAt"),
+});
+
+export type Debate = typeof debates.$inferSelect;
+export type InsertDebate = typeof debates.$inferInsert;
+
+// Speeches table - tracks each speaker's speech
+export const speeches = mysqlTable("speeches", {
+  id: int("id").autoincrement().primaryKey(),
+  debateId: int("debateId").notNull(),
+  speakerRole: mysqlEnum("speakerRole", [
+    "pm", "lo", "dpm", "dlo", "gw", "ow", "gr", "or"
+  ]).notNull(),
+  speakerName: varchar("speakerName", { length: 100 }),
+  team: mysqlEnum("team", ["government", "opposition"]).notNull(),
+  transcript: text("transcript"),
+  audioUrl: varchar("audioUrl", { length: 500 }),
+  duration: int("duration"),
+  startTime: timestamp("startTime"),
+  endTime: timestamp("endTime"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+});
+
+export type Speech = typeof speeches.$inferSelect;
+export type InsertSpeech = typeof speeches.$inferInsert;
+
+// Arguments table - extracted from speeches
+export const arguments_ = mysqlTable("arguments", {
+  id: int("id").autoincrement().primaryKey(),
+  debateId: int("debateId").notNull(),
+  speechId: int("speechId").notNull(),
+  team: mysqlEnum("team", ["government", "opposition"]).notNull(),
+  speakerRole: varchar("speakerRole", { length: 20 }).notNull(),
+  type: mysqlEnum("type", ["argument", "rebuttal", "extension", "summary"]).default("argument"),
+  claim: text("claim").notNull(),
+  mechanism: text("mechanism"),
+  impact: text("impact"),
+  transcriptExcerpt: text("transcriptExcerpt"),
+  qualityScore: float("qualityScore"),
+  claimScore: float("claimScore"),
+  mechanismScore: float("mechanismScore"),
+  impactScore: float("impactScore"),
+  strengths: text("strengths"),
+  weaknesses: text("weaknesses"),
+  isAnswered: boolean("isAnswered").default(false),
+  answeredBy: varchar("answeredBy", { length: 20 }),
+  answerQuality: float("answerQuality"),
+  answerSummary: text("answerSummary"),
+  hasViolation: boolean("hasViolation").default(false),
+  violationType: varchar("violationType", { length: 100 }),
+  violationDetails: text("violationDetails"),
+  positionX: float("positionX"),
+  positionY: float("positionY"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+});
+
+export type Argument = typeof arguments_.$inferSelect;
+export type InsertArgument = typeof arguments_.$inferInsert;
+
+// Argument relationships - for mindmap connections
+export const argumentRelationships = mysqlTable("argument_relationships", {
+  id: int("id").autoincrement().primaryKey(),
+  debateId: int("debateId").notNull(),
+  sourceArgumentId: int("sourceArgumentId").notNull(),
+  targetArgumentId: int("targetArgumentId").notNull(),
+  relationshipType: mysqlEnum("relationshipType", ["supports", "rebuts", "clashes", "extends"]).notNull(),
+  strength: float("strength"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+});
+
+export type ArgumentRelationship = typeof argumentRelationships.$inferSelect;
+export type InsertArgumentRelationship = typeof argumentRelationships.$inferInsert;
+
+// Debate analysis - comprehensive analysis results
+export const debateAnalysis = mysqlTable("debate_analysis", {
+  id: int("id").autoincrement().primaryKey(),
+  debateId: int("debateId").notNull().unique(),
+  winner: mysqlEnum("winner", ["government", "opposition"]).notNull(),
+  winMargin: float("winMargin").notNull(),
+  winReasoning: text("winReasoning").notNull(),
+  governmentStrengths: json("governmentStrengths").$type<string[]>(),
+  governmentWeaknesses: json("governmentWeaknesses").$type<string[]>(),
+  oppositionStrengths: json("oppositionStrengths").$type<string[]>(),
+  oppositionWeaknesses: json("oppositionWeaknesses").$type<string[]>(),
+  keyClashes: json("keyClashes").$type<{
+    title: string;
+    governmentPosition: string;
+    governmentScore: number;
+    oppositionPosition: string;
+    oppositionScore: number;
+    winner: string;
+    reasoning: string;
+  }[]>(),
+  bestArguments: json("bestArguments").$type<{
+    argumentId: number;
+    claim: string;
+    score: number;
+    reason: string;
+  }[]>(),
+  unansweredArguments: json("unansweredArguments").$type<{
+    argumentId: number;
+    claim: string;
+    team: string;
+    impact: string;
+  }[]>(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
 });
 
-export type DebateRoom = typeof debateRooms.$inferSelect;
-export type InsertDebateRoom = typeof debateRooms.$inferInsert;
+export type DebateAnalysis = typeof debateAnalysis.$inferSelect;
+export type InsertDebateAnalysis = typeof debateAnalysis.$inferInsert;
 
-// Debate participants (links users to rooms with team/role info)
-export const debateParticipants = mysqlTable("debate_participants", {
+// Tone analysis reports - per participant per debate
+export const toneAnalysis = mysqlTable("tone_analysis", {
   id: int("id").autoincrement().primaryKey(),
-  roomId: int("roomId").notNull(),
-  userId: int("userId").notNull(),
-  team: mysqlEnum("team", ["government", "opposition"]).notNull(),
-  speakerRole: mysqlEnum("speakerRole", [
-    "prime_minister",
-    "deputy_prime_minister", 
-    "government_whip",
-    "leader_of_opposition",
-    "deputy_leader_of_opposition",
-    "opposition_whip"
-  ]).notNull(),
-  isReady: boolean("isReady").default(false),
-  joinedAt: timestamp("joinedAt").defaultNow().notNull(),
-});
-
-export type DebateParticipant = typeof debateParticipants.$inferSelect;
-export type InsertDebateParticipant = typeof debateParticipants.$inferInsert;
-
-// Debate motions (AI-generated or preset)
-export const debateMotions = mysqlTable("debate_motions", {
-  id: int("id").autoincrement().primaryKey(),
-  motion: text("motion").notNull(),
-  topicArea: mysqlEnum("topicArea", ["politics", "ethics", "technology", "economics", "social", "environment", "education", "health"]).notNull(),
-  difficulty: mysqlEnum("difficulty", ["novice", "intermediate", "advanced"]).default("intermediate").notNull(),
-  backgroundContext: text("backgroundContext"),
-  keyStakeholders: json("keyStakeholders").$type<string[]>(),
-  isAiGenerated: boolean("isAiGenerated").default(false),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-});
-
-export type DebateMotion = typeof debateMotions.$inferSelect;
-export type InsertDebateMotion = typeof debateMotions.$inferInsert;
-
-// Debate speeches (individual speech records with transcription)
-export const debateSpeeches = mysqlTable("debate_speeches", {
-  id: int("id").autoincrement().primaryKey(),
-  roomId: int("roomId").notNull(),
-  participantId: int("participantId").notNull(),
-  speakerRole: varchar("speakerRole", { length: 64 }).notNull(),
-  speechType: mysqlEnum("speechType", ["substantive", "reply"]).default("substantive").notNull(),
-  transcript: text("transcript"),
-  audioUrl: varchar("audioUrl", { length: 512 }),
-  duration: int("duration"), // in seconds
-  startedAt: timestamp("startedAt"),
-  endedAt: timestamp("endedAt"),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-});
-
-export type DebateSpeech = typeof debateSpeeches.$inferSelect;
-export type InsertDebateSpeech = typeof debateSpeeches.$inferInsert;
-
-// Points of Information (POIs)
-export const pointsOfInformation = mysqlTable("points_of_information", {
-  id: int("id").autoincrement().primaryKey(),
-  roomId: int("roomId").notNull(),
-  speechId: int("speechId").notNull(),
-  offeredById: int("offeredById").notNull(),
-  accepted: boolean("accepted").default(false),
-  content: text("content"),
-  timestamp: int("timestamp"), // seconds into the speech
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-});
-
-export type PointOfInformation = typeof pointsOfInformation.$inferSelect;
-export type InsertPointOfInformation = typeof pointsOfInformation.$inferInsert;
-
-// Argument nodes for mindmap
-export const argumentNodes = mysqlTable("argument_nodes", {
-  id: int("id").autoincrement().primaryKey(),
-  roomId: int("roomId").notNull(),
+  debateId: int("debateId").notNull(),
   speechId: int("speechId"),
-  parentId: int("parentId"),
+  speakerRole: varchar("speakerRole", { length: 20 }).notNull(),
+  speakerName: varchar("speakerName", { length: 100 }),
   team: mysqlEnum("team", ["government", "opposition"]).notNull(),
-  nodeType: mysqlEnum("nodeType", ["argument", "rebuttal", "extension", "summary"]).notNull(),
-  content: text("content").notNull(),
-  transcriptSegment: text("transcriptSegment"),
-  transcriptTimestamp: int("transcriptTimestamp"),
-  qualityScore: int("qualityScore"), // 1-10
-  qualityExplanation: text("qualityExplanation"),
-  wasAnswered: boolean("wasAnswered").default(false),
-  answeredById: int("answeredById"),
+  // Emotional signals
+  dominantEmotions: json("dominantEmotions").$type<{
+    emotion: string;
+    score: number;
+    description: string;
+  }[]>(),
+  emotionalDistribution: json("emotionalDistribution").$type<{
+    emotion: string;
+    percentage: number;
+  }[]>(),
+  emotionalVariation: json("emotionalVariation").$type<{
+    segment: string;
+    emotions: { emotion: string; intensity: number }[];
+  }[]>(),
+  // Scores
+  confidenceScore: float("confidenceScore"),
+  persuasivenessScore: float("persuasivenessScore"),
+  empathyScore: float("empathyScore"),
+  aggressionScore: float("aggressionScore"),
+  overallToneScore: float("overallToneScore"),
+  // AI summary
+  toneSummary: text("toneSummary"),
+  recommendations: json("recommendations").$type<string[]>(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 });
 
-export type ArgumentNode = typeof argumentNodes.$inferSelect;
-export type InsertArgumentNode = typeof argumentNodes.$inferInsert;
+export type ToneAnalysis = typeof toneAnalysis.$inferSelect;
+export type InsertToneAnalysis = typeof toneAnalysis.$inferInsert;
 
-// Post-debate feedback
-export const debateFeedback = mysqlTable("debate_feedback", {
+// Debate-level tone summary
+export const debateToneSummary = mysqlTable("debate_tone_summary", {
   id: int("id").autoincrement().primaryKey(),
-  roomId: int("roomId").notNull(),
-  participantId: int("participantId"),
-  feedbackType: mysqlEnum("feedbackType", ["individual", "team", "overall"]).notNull(),
-  team: mysqlEnum("team", ["government", "opposition"]),
-  strongestArguments: json("strongestArguments").$type<string[]>(),
-  missedResponses: json("missedResponses").$type<string[]>(),
-  improvements: json("improvements").$type<string[]>(),
-  overallAnalysis: text("overallAnalysis"),
-  suggestedWinner: mysqlEnum("suggestedWinner", ["government", "opposition"]),
-  winningReason: text("winningReason"),
+  debateId: int("debateId").notNull().unique(),
+  overallSummary: text("overallSummary").notNull(),
+  governmentToneProfile: text("governmentToneProfile"),
+  oppositionToneProfile: text("oppositionToneProfile"),
+  toneComparison: text("toneComparison"),
+  emotionalHighlights: json("emotionalHighlights").$type<{
+    speaker: string;
+    moment: string;
+    emotion: string;
+    impact: string;
+  }[]>(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
 });
 
-export type DebateFeedback = typeof debateFeedback.$inferSelect;
-export type InsertDebateFeedback = typeof debateFeedback.$inferInsert;
+export type DebateToneSummary = typeof debateToneSummary.$inferSelect;
+export type InsertDebateToneSummary = typeof debateToneSummary.$inferInsert;
 
-// Live transcript segments for real-time syncing
-export const transcriptSegments = mysqlTable("transcript_segments", {
+// Room access log - for rate limiting and audit
+export const roomAccessLog = mysqlTable("room_access_log", {
   id: int("id").autoincrement().primaryKey(),
-  roomId: int("roomId").notNull(),
-  speechId: int("speechId").notNull(),
-  speakerRole: varchar("speakerRole", { length: 64 }).notNull(),
-  speakerName: varchar("speakerName", { length: 255 }),
-  text: text("text").notNull(),
-  timestamp: int("timestamp").notNull(), // seconds into the speech
-  sequenceNumber: int("sequenceNumber").notNull(), // for ordering
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  debateId: int("debateId").notNull(),
+  userId: int("userId"),
+  ipAddress: varchar("ipAddress", { length: 45 }),
+  success: boolean("success").default(false),
+  attemptedAt: timestamp("attemptedAt").defaultNow().notNull(),
 });
 
-export type TranscriptSegment = typeof transcriptSegments.$inferSelect;
-export type InsertTranscriptSegment = typeof transcriptSegments.$inferInsert;
+export type RoomAccessLog = typeof roomAccessLog.$inferSelect;
+export type InsertRoomAccessLog = typeof roomAccessLog.$inferInsert;
 
-// Rule violations flagged during debate
-export const ruleViolations = mysqlTable("rule_violations", {
+// User statistics for progress tracking
+export const userStats = mysqlTable("user_stats", {
   id: int("id").autoincrement().primaryKey(),
-  roomId: int("roomId").notNull(),
-  speechId: int("speechId"),
-  participantId: int("participantId").notNull(),
-  violationType: mysqlEnum("violationType", [
-    "time_exceeded",
-    "new_argument_in_reply",
-    "poi_outside_window",
-    "speaking_out_of_turn"
-  ]).notNull(),
-  description: text("description"),
-  timestamp: int("timestamp"),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  userId: int("userId").notNull().unique(),
+  totalDebates: int("totalDebates").default(0),
+  debatesWon: int("debatesWon").default(0),
+  debatesLost: int("debatesLost").default(0),
+  averageScore: float("averageScore"),
+  totalSpeeches: int("totalSpeeches").default(0),
+  totalArguments: int("totalArguments").default(0),
+  bestArgumentScore: float("bestArgumentScore"),
+  favoriteRole: varchar("favoriteRole", { length: 20 }),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
 });
 
-export type RuleViolation = typeof ruleViolations.$inferSelect;
-export type InsertRuleViolation = typeof ruleViolations.$inferInsert;
+export type UserStats = typeof userStats.$inferSelect;
+export type InsertUserStats = typeof userStats.$inferInsert;

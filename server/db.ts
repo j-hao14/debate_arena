@@ -1,16 +1,16 @@
-import { eq, and, desc, sql } from "drizzle-orm";
+import { eq, desc, and, sql, gte } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import { 
   InsertUser, users, 
-  debateRooms, InsertDebateRoom, DebateRoom,
-  debateParticipants, InsertDebateParticipant,
-  debateMotions, InsertDebateMotion,
-  debateSpeeches, InsertDebateSpeech,
-  pointsOfInformation, InsertPointOfInformation,
-  argumentNodes, InsertArgumentNode,
-  debateFeedback, InsertDebateFeedback,
-  ruleViolations, InsertRuleViolation,
-  transcriptSegments, InsertTranscriptSegment
+  debates, InsertDebate, Debate,
+  speeches, InsertSpeech, Speech,
+  arguments_, InsertArgument, Argument,
+  argumentRelationships, InsertArgumentRelationship, ArgumentRelationship,
+  debateAnalysis, InsertDebateAnalysis, DebateAnalysis,
+  userStats, InsertUserStats, UserStats,
+  toneAnalysis, InsertToneAnalysis, ToneAnalysis,
+  debateToneSummary, InsertDebateToneSummary, DebateToneSummary,
+  roomAccessLog, InsertRoomAccessLog, RoomAccessLog
 } from "../drizzle/schema";
 import { ENV } from './_core/env';
 
@@ -28,446 +28,293 @@ export async function getDb() {
   return _db;
 }
 
-// ============ USER OPERATIONS ============
-
+// User functions
 export async function upsertUser(user: InsertUser): Promise<void> {
-  if (!user.openId) {
-    throw new Error("User openId is required for upsert");
-  }
-
+  if (!user.openId) throw new Error("User openId is required for upsert");
   const db = await getDb();
-  if (!db) {
-    console.warn("[Database] Cannot upsert user: database not available");
-    return;
+  if (!db) return;
+
+  const values: InsertUser = { openId: user.openId };
+  const updateSet: Record<string, unknown> = {};
+
+  const textFields = ["name", "email", "loginMethod"] as const;
+  textFields.forEach(field => {
+    const value = user[field];
+    if (value !== undefined) {
+      values[field] = value ?? null;
+      updateSet[field] = value ?? null;
+    }
+  });
+
+  if (user.lastSignedIn !== undefined) {
+    values.lastSignedIn = user.lastSignedIn;
+    updateSet.lastSignedIn = user.lastSignedIn;
+  }
+  if (user.role !== undefined) {
+    values.role = user.role;
+    updateSet.role = user.role;
+  } else if (user.openId === ENV.ownerOpenId) {
+    values.role = 'admin';
+    updateSet.role = 'admin';
   }
 
-  try {
-    const values: InsertUser = {
-      openId: user.openId,
-    };
-    const updateSet: Record<string, unknown> = {};
+  if (!values.lastSignedIn) values.lastSignedIn = new Date();
+  if (Object.keys(updateSet).length === 0) updateSet.lastSignedIn = new Date();
 
-    const textFields = ["name", "email", "loginMethod"] as const;
-    type TextField = (typeof textFields)[number];
-
-    const assignNullable = (field: TextField) => {
-      const value = user[field];
-      if (value === undefined) return;
-      const normalized = value ?? null;
-      values[field] = normalized;
-      updateSet[field] = normalized;
-    };
-
-    textFields.forEach(assignNullable);
-
-    if (user.lastSignedIn !== undefined) {
-      values.lastSignedIn = user.lastSignedIn;
-      updateSet.lastSignedIn = user.lastSignedIn;
-    }
-    if (user.role !== undefined) {
-      values.role = user.role;
-      updateSet.role = user.role;
-    } else if (user.openId === ENV.ownerOpenId) {
-      values.role = 'admin';
-      updateSet.role = 'admin';
-    }
-
-    if (!values.lastSignedIn) {
-      values.lastSignedIn = new Date();
-    }
-
-    if (Object.keys(updateSet).length === 0) {
-      updateSet.lastSignedIn = new Date();
-    }
-
-    await db.insert(users).values(values).onDuplicateKeyUpdate({
-      set: updateSet,
-    });
-  } catch (error) {
-    console.error("[Database] Failed to upsert user:", error);
-    throw error;
-  }
+  await db.insert(users).values(values).onDuplicateKeyUpdate({ set: updateSet });
 }
 
 export async function getUserByOpenId(openId: string) {
   const db = await getDb();
-  if (!db) {
-    console.warn("[Database] Cannot get user: database not available");
-    return undefined;
-  }
-
+  if (!db) return undefined;
   const result = await db.select().from(users).where(eq(users.openId, openId)).limit(1);
-  return result.length > 0 ? result[0] : undefined;
+  return result[0];
 }
 
-export async function getUserById(id: number) {
-  const db = await getDb();
-  if (!db) return undefined;
-  const result = await db.select().from(users).where(eq(users.id, id)).limit(1);
-  return result.length > 0 ? result[0] : undefined;
-}
-
-export async function updateUserProfile(userId: number, profile: {
-  bio?: string;
-  experienceLevel?: "novice" | "intermediate" | "advanced" | "expert";
-  topicalInterests?: string[];
-  background?: string;
-  name?: string;
-}) {
-  const db = await getDb();
-  if (!db) return;
-  
-  await db.update(users)
-    .set({ 
-      ...profile, 
-      profileCompleted: true,
-      updatedAt: new Date()
-    })
-    .where(eq(users.id, userId));
-}
-
-export async function incrementUserDebates(userId: number) {
-  const db = await getDb();
-  if (!db) return;
-  
-  await db.update(users)
-    .set({ debatesCompleted: sql`${users.debatesCompleted} + 1` })
-    .where(eq(users.id, userId));
-}
-
-// ============ DEBATE ROOM OPERATIONS ============
-
-export async function createDebateRoom(room: InsertDebateRoom) {
+// Debate functions
+export async function createDebate(debate: InsertDebate): Promise<number> {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
-  
-  const result = await db.insert(debateRooms).values(room);
+  const result = await db.insert(debates).values(debate);
   return result[0].insertId;
 }
 
-export async function getDebateRoomByCode(roomCode: string) {
+export async function getDebateById(id: number): Promise<Debate | undefined> {
   const db = await getDb();
   if (!db) return undefined;
-  
-  const result = await db.select().from(debateRooms).where(eq(debateRooms.roomCode, roomCode)).limit(1);
-  return result.length > 0 ? result[0] : undefined;
+  const result = await db.select().from(debates).where(eq(debates.id, id)).limit(1);
+  return result[0];
 }
 
-export async function getDebateRoomById(id: number) {
+export async function getDebatesByUser(userId: number): Promise<Debate[]> {
   const db = await getDb();
-  if (!db) return undefined;
-  
-  const result = await db.select().from(debateRooms).where(eq(debateRooms.id, id)).limit(1);
-  return result.length > 0 ? result[0] : undefined;
+  if (!db) return [];
+  return db.select().from(debates).where(eq(debates.createdBy, userId)).orderBy(desc(debates.createdAt));
 }
 
-export async function updateDebateRoom(roomId: number, updates: Partial<DebateRoom>) {
+export async function updateDebate(id: number, data: Partial<InsertDebate>): Promise<void> {
   const db = await getDb();
   if (!db) return;
-  
-  await db.update(debateRooms).set(updates).where(eq(debateRooms.id, roomId));
+  await db.update(debates).set(data).where(eq(debates.id, id));
 }
 
-export async function getActiveRooms() {
+export async function getAllDebates(): Promise<Debate[]> {
   const db = await getDb();
   if (!db) return [];
-  
-  return await db.select()
-    .from(debateRooms)
-    .where(eq(debateRooms.status, "waiting"))
-    .orderBy(desc(debateRooms.createdAt))
-    .limit(20);
+  return db.select().from(debates).orderBy(desc(debates.createdAt));
 }
 
-export async function getUserDebateHistory(userId: number) {
+export async function getPublicDebates(): Promise<Debate[]> {
   const db = await getDb();
   if (!db) return [];
-  
-  const participations = await db.select()
-    .from(debateParticipants)
-    .where(eq(debateParticipants.userId, userId));
-  
-  if (participations.length === 0) return [];
-  
-  const roomIds = participations.map(p => p.roomId);
-  const rooms = await db.select()
-    .from(debateRooms)
-    .where(sql`${debateRooms.id} IN (${sql.join(roomIds.map(id => sql`${id}`), sql`, `)})`)
-    .orderBy(desc(debateRooms.createdAt));
-  
-  return rooms;
+  return db.select().from(debates)
+    .where(eq(debates.visibility, 'public'))
+    .orderBy(desc(debates.createdAt));
 }
 
-// ============ PARTICIPANT OPERATIONS ============
-
-export async function addParticipant(participant: InsertDebateParticipant) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  
-  const result = await db.insert(debateParticipants).values(participant);
-  return result[0].insertId;
-}
-
-export async function getRoomParticipants(roomId: number) {
-  const db = await getDb();
-  if (!db) return [];
-  
-  return await db.select()
-    .from(debateParticipants)
-    .where(eq(debateParticipants.roomId, roomId));
-}
-
-export async function getParticipantWithUser(roomId: number, userId: number) {
+export async function getDebateByAccessCode(accessCode: string): Promise<Debate | undefined> {
   const db = await getDb();
   if (!db) return undefined;
-  
-  const result = await db.select()
-    .from(debateParticipants)
-    .where(and(
-      eq(debateParticipants.roomId, roomId),
-      eq(debateParticipants.userId, userId)
-    ))
+  const result = await db.select().from(debates)
+    .where(eq(debates.accessCode, accessCode))
     .limit(1);
-  
-  return result.length > 0 ? result[0] : undefined;
+  return result[0];
 }
 
-export async function updateParticipantReady(participantId: number, isReady: boolean) {
-  const db = await getDb();
-  if (!db) return;
-  
-  await db.update(debateParticipants)
-    .set({ isReady })
-    .where(eq(debateParticipants.id, participantId));
-}
-
-export async function removeParticipant(roomId: number, userId: number) {
-  const db = await getDb();
-  if (!db) return;
-  
-  await db.delete(debateParticipants)
-    .where(and(
-      eq(debateParticipants.roomId, roomId),
-      eq(debateParticipants.userId, userId)
-    ));
-}
-
-// ============ MOTION OPERATIONS ============
-
-export async function createMotion(motion: InsertDebateMotion) {
+// Speech functions
+export async function createSpeech(speech: InsertSpeech): Promise<number> {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
-  
-  const result = await db.insert(debateMotions).values(motion);
+  const result = await db.insert(speeches).values(speech);
   return result[0].insertId;
 }
 
-export async function getMotionById(id: number) {
+export async function getSpeechesByDebate(debateId: number): Promise<Speech[]> {
+  const db = await getDb();
+  if (!db) return [];
+  return db.select().from(speeches).where(eq(speeches.debateId, debateId));
+}
+
+export async function updateSpeech(id: number, data: Partial<InsertSpeech>): Promise<void> {
+  const db = await getDb();
+  if (!db) return;
+  await db.update(speeches).set(data).where(eq(speeches.id, id));
+}
+
+// Argument functions
+export async function createArgument(argument: InsertArgument): Promise<number> {
+  const db = await getDb();
+  if (!db) throw new Error("Database not available");
+  const result = await db.insert(arguments_).values(argument);
+  return result[0].insertId;
+}
+
+export async function getArgumentsByDebate(debateId: number): Promise<Argument[]> {
+  const db = await getDb();
+  if (!db) return [];
+  return db.select().from(arguments_).where(eq(arguments_.debateId, debateId));
+}
+
+export async function updateArgument(id: number, data: Partial<InsertArgument>): Promise<void> {
+  const db = await getDb();
+  if (!db) return;
+  await db.update(arguments_).set(data).where(eq(arguments_.id, id));
+}
+
+export async function bulkCreateArguments(args: InsertArgument[]): Promise<void> {
+  const db = await getDb();
+  if (!db || args.length === 0) return;
+  await db.insert(arguments_).values(args);
+}
+
+// Argument Relationship functions
+export async function createArgumentRelationship(rel: InsertArgumentRelationship): Promise<number> {
+  const db = await getDb();
+  if (!db) throw new Error("Database not available");
+  const result = await db.insert(argumentRelationships).values(rel);
+  return result[0].insertId;
+}
+
+export async function getRelationshipsByDebate(debateId: number): Promise<ArgumentRelationship[]> {
+  const db = await getDb();
+  if (!db) return [];
+  return db.select().from(argumentRelationships).where(eq(argumentRelationships.debateId, debateId));
+}
+
+export async function bulkCreateRelationships(rels: InsertArgumentRelationship[]): Promise<void> {
+  const db = await getDb();
+  if (!db || rels.length === 0) return;
+  await db.insert(argumentRelationships).values(rels);
+}
+
+// Debate Analysis functions
+export async function createDebateAnalysis(analysis: InsertDebateAnalysis): Promise<number> {
+  const db = await getDb();
+  if (!db) throw new Error("Database not available");
+  const result = await db.insert(debateAnalysis).values(analysis);
+  return result[0].insertId;
+}
+
+export async function getDebateAnalysis(debateId: number): Promise<DebateAnalysis | undefined> {
   const db = await getDb();
   if (!db) return undefined;
-  
-  const result = await db.select().from(debateMotions).where(eq(debateMotions.id, id)).limit(1);
-  return result.length > 0 ? result[0] : undefined;
+  const result = await db.select().from(debateAnalysis).where(eq(debateAnalysis.debateId, debateId)).limit(1);
+  return result[0];
 }
 
-export async function getMotionsByTopic(topicArea: string) {
+export async function updateDebateAnalysis(debateId: number, data: Partial<InsertDebateAnalysis>): Promise<void> {
   const db = await getDb();
-  if (!db) return [];
-  
-  return await db.select()
-    .from(debateMotions)
-    .where(eq(debateMotions.topicArea, topicArea as any))
-    .orderBy(desc(debateMotions.createdAt))
-    .limit(10);
+  if (!db) return;
+  await db.update(debateAnalysis).set(data).where(eq(debateAnalysis.debateId, debateId));
 }
 
-// ============ SPEECH OPERATIONS ============
-
-export async function createSpeech(speech: InsertDebateSpeech) {
+// Tone Analysis functions
+export async function createToneAnalysis(tone: InsertToneAnalysis): Promise<number> {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
-  
-  const result = await db.insert(debateSpeeches).values(speech);
+  const result = await db.insert(toneAnalysis).values(tone);
   return result[0].insertId;
 }
 
-export async function updateSpeech(speechId: number, updates: Partial<InsertDebateSpeech>) {
-  const db = await getDb();
-  if (!db) return;
-  
-  await db.update(debateSpeeches).set(updates).where(eq(debateSpeeches.id, speechId));
-}
-
-export async function getRoomSpeeches(roomId: number) {
+export async function getToneAnalysisByDebate(debateId: number): Promise<ToneAnalysis[]> {
   const db = await getDb();
   if (!db) return [];
-  
-  return await db.select()
-    .from(debateSpeeches)
-    .where(eq(debateSpeeches.roomId, roomId))
-    .orderBy(debateSpeeches.startedAt);
+  return db.select().from(toneAnalysis).where(eq(toneAnalysis.debateId, debateId));
 }
 
-export async function getSpeechById(id: number) {
+export async function clearToneAnalysis(debateId: number): Promise<void> {
+  const db = await getDb();
+  if (!db) return;
+  await db.delete(toneAnalysis).where(eq(toneAnalysis.debateId, debateId));
+  await db.delete(debateToneSummary).where(eq(debateToneSummary.debateId, debateId));
+}
+
+export async function createDebateToneSummary(summary: InsertDebateToneSummary): Promise<number> {
+  const db = await getDb();
+  if (!db) throw new Error("Database not available");
+  const result = await db.insert(debateToneSummary).values(summary);
+  return result[0].insertId;
+}
+
+export async function getDebateToneSummary(debateId: number): Promise<DebateToneSummary | undefined> {
   const db = await getDb();
   if (!db) return undefined;
-  
-  const result = await db.select().from(debateSpeeches).where(eq(debateSpeeches.id, id)).limit(1);
-  return result.length > 0 ? result[0] : undefined;
+  const result = await db.select().from(debateToneSummary).where(eq(debateToneSummary.debateId, debateId)).limit(1);
+  return result[0];
 }
 
-// ============ POI OPERATIONS ============
-
-export async function createPOI(poi: InsertPointOfInformation) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  
-  const result = await db.insert(pointsOfInformation).values(poi);
-  return result[0].insertId;
-}
-
-export async function updatePOI(poiId: number, updates: Partial<InsertPointOfInformation>) {
+// Room Access Log functions
+export async function logRoomAccess(log: InsertRoomAccessLog): Promise<void> {
   const db = await getDb();
   if (!db) return;
-  
-  await db.update(pointsOfInformation).set(updates).where(eq(pointsOfInformation.id, poiId));
+  await db.insert(roomAccessLog).values(log);
 }
 
-export async function getSpeechPOIs(speechId: number) {
-  const db = await getDb();
-  if (!db) return [];
-  
-  return await db.select()
-    .from(pointsOfInformation)
-    .where(eq(pointsOfInformation.speechId, speechId));
-}
-
-// ============ ARGUMENT NODE OPERATIONS ============
-
-export async function createArgumentNode(node: InsertArgumentNode) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  
-  const result = await db.insert(argumentNodes).values(node);
-  return result[0].insertId;
-}
-
-export async function getRoomArgumentNodes(roomId: number) {
-  const db = await getDb();
-  if (!db) return [];
-  
-  return await db.select()
-    .from(argumentNodes)
-    .where(eq(argumentNodes.roomId, roomId))
-    .orderBy(argumentNodes.createdAt);
-}
-
-export async function updateArgumentNode(nodeId: number, updates: Partial<InsertArgumentNode>) {
-  const db = await getDb();
-  if (!db) return;
-  
-  await db.update(argumentNodes).set(updates).where(eq(argumentNodes.id, nodeId));
-}
-
-// ============ FEEDBACK OPERATIONS ============
-
-export async function createFeedback(feedback: InsertDebateFeedback) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  
-  const result = await db.insert(debateFeedback).values(feedback);
-  return result[0].insertId;
-}
-
-export async function getRoomFeedback(roomId: number) {
-  const db = await getDb();
-  if (!db) return [];
-  
-  return await db.select()
-    .from(debateFeedback)
-    .where(eq(debateFeedback.roomId, roomId));
-}
-
-export async function getParticipantFeedback(roomId: number, participantId: number) {
-  const db = await getDb();
-  if (!db) return undefined;
-  
-  const result = await db.select()
-    .from(debateFeedback)
-    .where(and(
-      eq(debateFeedback.roomId, roomId),
-      eq(debateFeedback.participantId, participantId)
-    ))
-    .limit(1);
-  
-  return result.length > 0 ? result[0] : undefined;
-}
-
-// ============ RULE VIOLATION OPERATIONS ============
-
-export async function createRuleViolation(violation: InsertRuleViolation) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  
-  const result = await db.insert(ruleViolations).values(violation);
-  return result[0].insertId;
-}
-
-export async function getRoomViolations(roomId: number) {
-  const db = await getDb();
-  if (!db) return [];
-  
-  return await db.select()
-    .from(ruleViolations)
-    .where(eq(ruleViolations.roomId, roomId))
-    .orderBy(ruleViolations.createdAt);
-}
-
-// ============ TRANSCRIPT SEGMENT OPERATIONS ============
-
-export async function createTranscriptSegment(segment: InsertTranscriptSegment) {
-  const db = await getDb();
-  if (!db) throw new Error("Database not available");
-  
-  const result = await db.insert(transcriptSegments).values(segment);
-  return result[0].insertId;
-}
-
-export async function getRoomTranscriptSegments(roomId: number, afterSequence?: number) {
-  const db = await getDb();
-  if (!db) return [];
-  
-  if (afterSequence !== undefined) {
-    return await db.select()
-      .from(transcriptSegments)
-      .where(and(
-        eq(transcriptSegments.roomId, roomId),
-        sql`${transcriptSegments.sequenceNumber} > ${afterSequence}`
-      ))
-      .orderBy(transcriptSegments.sequenceNumber);
-  }
-  
-  return await db.select()
-    .from(transcriptSegments)
-    .where(eq(transcriptSegments.roomId, roomId))
-    .orderBy(transcriptSegments.sequenceNumber);
-}
-
-export async function getLatestTranscriptSequence(roomId: number): Promise<number> {
+export async function getRecentAccessAttempts(debateId: number, ipAddress: string, windowMinutes: number = 15): Promise<number> {
   const db = await getDb();
   if (!db) return 0;
-  
-  const result = await db.select({ maxSeq: sql<number>`COALESCE(MAX(${transcriptSegments.sequenceNumber}), 0)` })
-    .from(transcriptSegments)
-    .where(eq(transcriptSegments.roomId, roomId));
-  
-  return result[0]?.maxSeq || 0;
+  const windowStart = new Date(Date.now() - windowMinutes * 60 * 1000);
+  const result = await db.select({ count: sql<number>`count(*)` })
+    .from(roomAccessLog)
+    .where(and(
+      eq(roomAccessLog.debateId, debateId),
+      eq(roomAccessLog.ipAddress, ipAddress),
+      eq(roomAccessLog.success, false),
+      gte(roomAccessLog.attemptedAt, windowStart)
+    ));
+  return result[0]?.count ?? 0;
 }
 
-export async function deleteRoomTranscriptSegments(roomId: number) {
+// User Stats functions
+export async function getOrCreateUserStats(userId: number): Promise<UserStats> {
+  const db = await getDb();
+  if (!db) throw new Error("Database not available");
+  
+  const existing = await db.select().from(userStats).where(eq(userStats.userId, userId)).limit(1);
+  if (existing[0]) return existing[0];
+  
+  await db.insert(userStats).values({ userId });
+  const result = await db.select().from(userStats).where(eq(userStats.userId, userId)).limit(1);
+  return result[0]!;
+}
+
+export async function updateUserStats(userId: number, data: Partial<InsertUserStats>): Promise<void> {
+  const db = await getDb();
+  if (!db) return;
+  await db.update(userStats).set(data).where(eq(userStats.userId, userId));
+}
+
+export async function incrementUserDebateCount(userId: number, won: boolean): Promise<void> {
   const db = await getDb();
   if (!db) return;
   
-  await db.delete(transcriptSegments)
-    .where(eq(transcriptSegments.roomId, roomId));
+  if (won) {
+    await db.update(userStats)
+      .set({ 
+        totalDebates: sql`${userStats.totalDebates} + 1`,
+        debatesWon: sql`${userStats.debatesWon} + 1`
+      })
+      .where(eq(userStats.userId, userId));
+  } else {
+    await db.update(userStats)
+      .set({ 
+        totalDebates: sql`${userStats.totalDebates} + 1`,
+        debatesLost: sql`${userStats.debatesLost} + 1`
+      })
+      .where(eq(userStats.userId, userId));
+  }
+}
+
+// Clear arguments and relationships for re-analysis
+export async function clearDebateArguments(debateId: number): Promise<void> {
+  const db = await getDb();
+  if (!db) return;
+  await db.delete(argumentRelationships).where(eq(argumentRelationships.debateId, debateId));
+  await db.delete(arguments_).where(eq(arguments_.debateId, debateId));
+}
+
+export async function clearDebateAnalysis(debateId: number): Promise<void> {
+  const db = await getDb();
+  if (!db) return;
+  await db.delete(debateAnalysis).where(eq(debateAnalysis.debateId, debateId));
 }
